@@ -1,7 +1,9 @@
-import { Activity, Database } from 'lucide-react';
-import { useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { Activity, Database, LogOut } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import AuthGate from './AuthGate';
 import { parseCheckInText } from './lib/parsers';
-import { isSupabaseConfigured } from './lib/supabase';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
 
 const SAMPLE = `11 WEEKS OUT-MAY 20
 CURRENT WEIGHT: 177.0
@@ -12,20 +14,68 @@ HOW ARE YOUR PUMPS?: 7/10
 HOW IS YOUR STRENGTH? Not decreasing yet
 HOW ARE STRESS LEVELS? 3/10`;
 
-/** Temporary parser playground. Replace with the real dashboard. */
 export default function App() {
+  const [session, setSession] = useState<Session | null | undefined>(
+    supabase ? undefined : null
+  );
   const [text, setText] = useState(SAMPLE);
+
+  useEffect(() => {
+    if (!supabase) return;
+
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+    });
+
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  if (isSupabaseConfigured && session === undefined) {
+    return (
+      <main className="mx-auto max-w-5xl p-6 text-slate-500">
+        Loading coach session...
+      </main>
+    );
+  }
+
+  if (isSupabaseConfigured && !session) {
+    return <AuthGate />;
+  }
+
   const { rawText: _rawText, ...parsed } = parseCheckInText({ text });
 
   return (
     <main className="mx-auto max-w-5xl p-6 text-slate-900">
-      <h1 className="flex items-center gap-2 text-2xl font-bold">
-        <Activity className="text-indigo-600" /> CoachPulse
-      </h1>
-      <p className="mt-1 flex items-center gap-2 text-sm text-slate-500">
-        <Database size={14} />
-        {isSupabaseConfigured ? 'Supabase configured' : 'Local-only mode (Supabase not configured)'}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-bold">
+            <Activity className="text-indigo-600" /> CoachPulse
+          </h1>
+          <p className="mt-1 flex items-center gap-2 text-sm text-slate-500">
+            <Database size={14} />
+            {isSupabaseConfigured
+              ? `Signed in as ${session?.user.email}`
+              : 'Local-only mode (Supabase not configured)'}
+          </p>
+        </div>
+
+        {supabase && session && (
+          <button
+            type="button"
+            onClick={() => supabase?.auth.signOut()}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100"
+          >
+            <LogOut size={15} /> Sign Out
+          </button>
+        )}
+      </div>
+
       <div className="mt-6 grid gap-4 md:grid-cols-2">
         <textarea
           aria-label="Check-in text"
