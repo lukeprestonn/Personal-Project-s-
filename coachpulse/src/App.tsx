@@ -8,12 +8,13 @@ import {
   Plus,
   Save,
   Trash2,
+  Upload,
 } from 'lucide-react';
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from 'react';
 import AuthGate from './AuthGate';
 import ReportCard from './ReportCard';
 import { analyzeClient, buildReportCard } from './lib/analytics';
-import { parseCheckInText } from './lib/parsers';
+import { parseCheckInCsv, parseCheckInText } from './lib/parsers';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import type { ParsedCheckIn, RiskLevel } from './types/checkin';
 import type { Database as DB } from './types/database';
@@ -78,6 +79,7 @@ export default function App() {
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [saving, setSaving] = useState(false);
+  const [importingCsv, setImportingCsv] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [takeaway, setTakeaway] = useState('');
 
@@ -231,6 +233,111 @@ export default function App() {
     await loadClientHistory(selectedClientId);
   }
 
+  async function handleCsvUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !supabase || !session?.user) return;
+
+    setImportingCsv(true);
+    setStatusMsg(null);
+
+    const csvText = await file.text();
+    const { checkIns: rows, errors } = parseCheckInCsv(csvText);
+
+    if (rows.length === 0) {
+      setImportingCsv(false);
+      setStatusMsg({
+        type: 'err',
+        text: errors[0] ?? 'No valid check-in rows found in that CSV.',
+      });
+      return;
+    }
+
+    const clientMap = new Map<string, string>();
+    for (const c of clients) {
+      clientMap.set(c.name.trim().toLowerCase(), c.id);
+    }
+
+    let activeClientId = selectedClientId;
+    let savedCount = 0;
+    const todayISO = new Date().toISOString().slice(0, 10);
+
+    for (const item of rows) {
+      let targetClientId: string | undefined;
+      const trimmedName = item.clientName?.trim();
+
+      if (trimmedName) {
+        const key = trimmedName.toLowerCase();
+        targetClientId = clientMap.get(key);
+
+        if (!targetClientId) {
+          const { data: createdClient, error: clientErr } = await supabase
+            .from('clients')
+            .insert({ coach_id: session.user.id, name: trimmedName })
+            .select('id, name')
+            .single();
+
+          if (!clientErr && createdClient) {
+            targetClientId = createdClient.id;
+            clientMap.set(key, createdClient.id);
+            setClients((prev) =>
+              [...prev, createdClient].sort((a, b) => a.name.localeCompare(b.name))
+            );
+            activeClientId = createdClient.id;
+          }
+        }
+      }
+
+      if (!targetClientId) {
+        targetClientId = activeClientId || undefined;
+      }
+      if (!targetClientId) continue;
+
+      const { error: insErr } = await supabase.from('check_ins').insert({
+        coach_id: session.user.id,
+        client_id: targetClientId,
+        source: 'csv',
+        check_in_date: item.checkInDate ?? todayISO,
+        weeks_out: item.weeksOut,
+        bodyweight: item.bodyweight,
+        weight_unit: item.weightUnit,
+        reported_weight_delta: item.reportedWeightDelta,
+        adherence_pct: item.adherencePct,
+        sleep_hours: item.sleepHours,
+        stress_level: item.stressLevel,
+        cardio_minutes: item.cardioMinutes,
+        steps: item.steps,
+        pumps_rating: item.pumpsRating,
+        strength_status: item.strengthStatus,
+        tags: item.tags,
+        raw_text: item.rawText,
+      });
+
+      if (!insErr) savedCount += 1;
+    }
+
+    await supabase.from('roster_uploads').insert({
+      coach_id: session.user.id,
+      source: 'csv',
+      file_name: file.name,
+      row_count: savedCount,
+    });
+
+    if (activeClientId) {
+      setSelectedClientId(activeClientId);
+      await loadClientHistory(activeClientId);
+    }
+
+    setImportingCsv(false);
+    setStatusMsg({
+      type: savedCount > 0 ? 'ok' : 'err',
+      text:
+        savedCount > 0
+          ? `Imported ${savedCount} of ${rows.length} CSV check-ins from "${file.name}".`
+          : 'Could not import CSV rows—make sure a client is selected or include a Name column.',
+    });
+  }
+
   async function handleDeleteCheckIn(id: string) {
     if (!supabase) return;
     const { error } = await supabase.from('check_ins').delete().eq('id', id);
@@ -344,15 +451,29 @@ export default function App() {
               </form>
             </div>
 
-            <button
-              type="button"
-              onClick={handleSaveCheckIn}
-              disabled={saving || !selectedClientId}
-              className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-            >
-              <Save size={15} />
-              {saving ? 'Saving...' : 'Save Check-In'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">
+                <Upload size={15} />
+                {importingCsv ? 'Importing...' : 'Import CSV'}
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={handleCsvUpload}
+                  disabled={importingCsv}
+                  className="hidden"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={handleSaveCheckIn}
+                disabled={saving || !selectedClientId}
+                className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                <Save size={15} />
+                {saving ? 'Saving...' : 'Save Check-In'}
+              </button>
+            </div>
           </div>
 
           {statusMsg && (
