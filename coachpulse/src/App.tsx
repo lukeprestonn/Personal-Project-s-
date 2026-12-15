@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import AuthGate from './AuthGate';
-import { analyzeClient } from './lib/analytics';
+import ReportCard from './ReportCard';
+import { analyzeClient, buildReportCard } from './lib/analytics';
 import { parseCheckInText } from './lib/parsers';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import type { ParsedCheckIn, RiskLevel } from './types/checkin';
@@ -78,6 +79,7 @@ export default function App() {
 
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [takeaway, setTakeaway] = useState('');
 
   useEffect(() => {
     if (!supabase) return;
@@ -257,6 +259,18 @@ export default function App() {
     history.map((row) => rowToParsedCheckIn(row, selectedClientName)),
     latestDate
   );
+  const parsedHistory = history.map((row) => rowToParsedCheckIn(row, selectedClientName));
+  const reportCardData = buildReportCard({
+    clientName: selectedClientName,
+    checkIns: parsedHistory,
+    branding: {
+      businessName: 'CoachPulse Coaching',
+      logoUrl: null,
+      accentColor: '#4f46e5',
+    },
+    asOf: latestDate,
+    takeaway,
+  });
 
   return (
     <main className="mx-auto max-w-5xl p-6 text-slate-900">
@@ -524,6 +538,12 @@ export default function App() {
               </tbody>
             </table>
           </div>
+
+          <ReportCard
+            data={reportCardData}
+            takeaway={takeaway}
+            onTakeawayChange={setTakeaway}
+          />
         </section>
       )}
     </main>
