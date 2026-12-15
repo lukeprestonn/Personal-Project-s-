@@ -12,11 +12,17 @@ import {
 } from 'lucide-react';
 import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from 'react';
 import AuthGate from './AuthGate';
+import CoachSettingsPanel from './CoachSettingsPanel';
 import ReportCard from './ReportCard';
 import { analyzeClient, buildReportCard } from './lib/analytics';
 import { parseCheckInCsv, parseCheckInText } from './lib/parsers';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
-import type { ParsedCheckIn, RiskLevel } from './types/checkin';
+import type {
+  AnalyticsSettings,
+  CoachBranding,
+  ParsedCheckIn,
+  RiskLevel,
+} from './types/checkin';
 import type { Database as DB } from './types/database';
 
 const SAMPLE = `11 WEEKS OUT-MAY 20
@@ -75,6 +81,13 @@ export default function App() {
   const [newClientName, setNewClientName] = useState('');
   const [addingClient, setAddingClient] = useState(false);
 
+  const [branding, setBranding] = useState<CoachBranding>({
+    businessName: 'CoachPulse Coaching',
+    logoUrl: null,
+    accentColor: '#4f46e5',
+  });
+  const [thresholds, setThresholds] = useState<Partial<AnalyticsSettings>>({});
+
   const [history, setHistory] = useState<CheckInRow[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
@@ -99,7 +112,7 @@ export default function App() {
     };
   }, []);
 
-  // Ensure coach row exists and load this coach's clients
+  // Ensure coach row exists and load clients + coach_settings
   useEffect(() => {
     if (!supabase || !session?.user) return;
     const db = supabase;
@@ -111,17 +124,35 @@ export default function App() {
         email: user.email ?? null,
       });
 
-      const { data, error } = await db
-        .from('clients')
-        .select('id, name')
-        .eq('coach_id', user.id)
-        .order('name', { ascending: true });
+      const [{ data: clientRows, error: clientErr }, { data: settingsRow }] = await Promise.all([
+        db
+          .from('clients')
+          .select('id, name')
+          .eq('coach_id', user.id)
+          .order('name', { ascending: true }),
+        db
+          .from('coach_settings')
+          .select('business_name, accent_color, thresholds')
+          .eq('coach_id', user.id)
+          .maybeSingle(),
+      ]);
 
-      if (!error && data) {
-        setClients(data);
-        const firstClient = data[0];
+      if (!clientErr && clientRows) {
+        setClients(clientRows);
+        const firstClient = clientRows[0];
         if (firstClient) {
           setSelectedClientId((prev) => prev || firstClient.id);
+        }
+      }
+
+      if (settingsRow) {
+        setBranding((prev) => ({
+          ...prev,
+          businessName: settingsRow.business_name || prev.businessName,
+          accentColor: settingsRow.accent_color || prev.accentColor,
+        }));
+        if (settingsRow.thresholds) {
+          setThresholds(settingsRow.thresholds);
         }
       }
     }
@@ -389,20 +420,14 @@ export default function App() {
   const selectedClientName = clients.find((c) => c.id === selectedClientId)?.name ?? 'Client';
   const latestDate =
     history[0]?.check_in_date ?? new Date().toISOString().slice(0, 10);
-  const analytics = analyzeClient(
-    history.map((row) => rowToParsedCheckIn(row, selectedClientName)),
-    latestDate
-  );
   const parsedHistory = history.map((row) => rowToParsedCheckIn(row, selectedClientName));
+  const analytics = analyzeClient(parsedHistory, latestDate, thresholds);
   const reportCardData = buildReportCard({
     clientName: selectedClientName,
     checkIns: parsedHistory,
-    branding: {
-      businessName: 'CoachPulse Coaching',
-      logoUrl: null,
-      accentColor: '#4f46e5',
-    },
+    branding,
     asOf: latestDate,
+    settings: thresholds,
     takeaway,
   });
 
@@ -411,7 +436,7 @@ export default function App() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold">
-            <Activity className="text-indigo-600" /> CoachPulse
+            <Activity style={{ color: branding.accentColor }} /> {branding.businessName}
           </h1>
           <p className="mt-1 flex items-center gap-2 text-sm text-slate-500">
             <Database size={14} />
@@ -431,6 +456,18 @@ export default function App() {
           </button>
         )}
       </div>
+
+      {isSupabaseConfigured && session && (
+        <CoachSettingsPanel
+          coachId={session.user.id}
+          branding={branding}
+          thresholds={thresholds}
+          onSaved={(nextBranding, nextThresholds) => {
+            setBranding(nextBranding);
+            setThresholds(nextThresholds);
+          }}
+        />
+      )}
 
       {/* Client Selector & Save Bar */}
       {isSupabaseConfigured && session && (
@@ -495,7 +532,8 @@ export default function App() {
                 type="button"
                 onClick={handleSaveCheckIn}
                 disabled={saving || !selectedClientId}
-                className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                style={{ backgroundColor: branding.accentColor }}
+                className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
               >
                 <Save size={15} />
                 {saving ? 'Saving...' : 'Save Check-In'}
