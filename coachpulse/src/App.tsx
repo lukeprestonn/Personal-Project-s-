@@ -196,26 +196,32 @@ export default function App() {
 
     const parsed = parseCheckInText({ text });
     const todayISO = new Date().toISOString().slice(0, 10);
+    const targetDate = parsed.checkInDate ?? todayISO;
 
-    const { error } = await supabase.from('check_ins').insert({
-      coach_id: session.user.id,
-      client_id: selectedClientId,
-      source: parsed.source,
-      check_in_date: parsed.checkInDate ?? todayISO,
-      weeks_out: parsed.weeksOut,
-      bodyweight: parsed.bodyweight,
-      weight_unit: parsed.weightUnit,
-      reported_weight_delta: parsed.reportedWeightDelta,
-      adherence_pct: parsed.adherencePct,
-      sleep_hours: parsed.sleepHours,
-      stress_level: parsed.stressLevel,
-      cardio_minutes: parsed.cardioMinutes,
-      steps: parsed.steps,
-      pumps_rating: parsed.pumpsRating,
-      strength_status: parsed.strengthStatus,
-      tags: parsed.tags,
-      raw_text: parsed.rawText,
-    });
+    const { error } = await supabase
+      .from('check_ins')
+      .upsert(
+        {
+          coach_id: session.user.id,
+          client_id: selectedClientId,
+          source: parsed.source,
+          check_in_date: targetDate,
+          weeks_out: parsed.weeksOut,
+          bodyweight: parsed.bodyweight,
+          weight_unit: parsed.weightUnit,
+          reported_weight_delta: parsed.reportedWeightDelta,
+          adherence_pct: parsed.adherencePct,
+          sleep_hours: parsed.sleepHours,
+          stress_level: parsed.stressLevel,
+          cardio_minutes: parsed.cardioMinutes,
+          steps: parsed.steps,
+          pumps_rating: parsed.pumpsRating,
+          strength_status: parsed.strengthStatus,
+          tags: parsed.tags,
+          raw_text: parsed.rawText,
+        },
+        { onConflict: 'client_id,check_in_date' }
+      );
 
     setSaving(false);
 
@@ -227,7 +233,7 @@ export default function App() {
     const clientName = clients.find((c) => c.id === selectedClientId)?.name ?? 'client';
     setStatusMsg({
       type: 'ok',
-      text: `Saved check-in for ${clientName} (${parsed.checkInDate ?? todayISO}).`,
+      text: `Saved check-in for ${clientName} (${targetDate}).`,
     });
 
     await loadClientHistory(selectedClientId);
@@ -260,6 +266,8 @@ export default function App() {
 
     let activeClientId = selectedClientId;
     let savedCount = 0;
+    let failedCount = 0;
+    let lastError = '';
     const todayISO = new Date().toISOString().slice(0, 10);
 
     for (const item of rows) {
@@ -284,6 +292,10 @@ export default function App() {
               [...prev, createdClient].sort((a, b) => a.name.localeCompare(b.name))
             );
             activeClientId = createdClient.id;
+          } else if (clientErr) {
+            failedCount += 1;
+            lastError = clientErr.message;
+            continue;
           }
         }
       }
@@ -291,29 +303,42 @@ export default function App() {
       if (!targetClientId) {
         targetClientId = activeClientId || undefined;
       }
-      if (!targetClientId) continue;
+      if (!targetClientId) {
+        failedCount += 1;
+        continue;
+      }
 
-      const { error: insErr } = await supabase.from('check_ins').insert({
-        coach_id: session.user.id,
-        client_id: targetClientId,
-        source: 'csv',
-        check_in_date: item.checkInDate ?? todayISO,
-        weeks_out: item.weeksOut,
-        bodyweight: item.bodyweight,
-        weight_unit: item.weightUnit,
-        reported_weight_delta: item.reportedWeightDelta,
-        adherence_pct: item.adherencePct,
-        sleep_hours: item.sleepHours,
-        stress_level: item.stressLevel,
-        cardio_minutes: item.cardioMinutes,
-        steps: item.steps,
-        pumps_rating: item.pumpsRating,
-        strength_status: item.strengthStatus,
-        tags: item.tags,
-        raw_text: item.rawText,
-      });
+      const { error: insErr } = await supabase
+        .from('check_ins')
+        .upsert(
+          {
+            coach_id: session.user.id,
+            client_id: targetClientId,
+            source: 'csv',
+            check_in_date: item.checkInDate ?? todayISO,
+            weeks_out: item.weeksOut,
+            bodyweight: item.bodyweight,
+            weight_unit: item.weightUnit,
+            reported_weight_delta: item.reportedWeightDelta,
+            adherence_pct: item.adherencePct,
+            sleep_hours: item.sleepHours,
+            stress_level: item.stressLevel,
+            cardio_minutes: item.cardioMinutes,
+            steps: item.steps,
+            pumps_rating: item.pumpsRating,
+            strength_status: item.strengthStatus,
+            tags: item.tags,
+            raw_text: item.rawText,
+          },
+          { onConflict: 'client_id,check_in_date' }
+        );
 
-      if (!insErr) savedCount += 1;
+      if (!insErr) {
+        savedCount += 1;
+      } else {
+        failedCount += 1;
+        lastError = insErr.message;
+      }
     }
 
     await supabase.from('roster_uploads').insert({
@@ -330,11 +355,13 @@ export default function App() {
 
     setImportingCsv(false);
     setStatusMsg({
-      type: savedCount > 0 ? 'ok' : 'err',
+      type: savedCount > 0 && failedCount === 0 ? 'ok' : 'err',
       text:
         savedCount > 0
-          ? `Imported ${savedCount} of ${rows.length} CSV check-ins from "${file.name}".`
-          : 'Could not import CSV rows—make sure a client is selected or include a Name column.',
+          ? `Imported ${savedCount} of ${rows.length} CSV check-ins from "${file.name}"${
+              failedCount > 0 ? ` (${failedCount} failed: ${lastError})` : ''
+            }.`
+          : `Could not import CSV rows${lastError ? `: ${lastError}` : ''}.`,
     });
   }
 
