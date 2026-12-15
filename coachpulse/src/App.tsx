@@ -1,9 +1,21 @@
 import type { Session } from '@supabase/supabase-js';
-import { Activity, CheckCircle2, Database, LogOut, Plus, Save } from 'lucide-react';
-import { FormEvent, useEffect, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  LogOut,
+  Plus,
+  Save,
+  Trash2,
+} from 'lucide-react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
 import AuthGate from './AuthGate';
+import { analyzeClient } from './lib/analytics';
 import { parseCheckInText } from './lib/parsers';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
+import type { ParsedCheckIn, RiskLevel } from './types/checkin';
+import type { Database as DB } from './types/database';
 
 const SAMPLE = `11 WEEKS OUT-MAY 20
 CURRENT WEIGHT: 177.0
@@ -19,6 +31,37 @@ type ClientOption = {
   name: string;
 };
 
+type CheckInRow = DB['public']['Tables']['check_ins']['Row'];
+
+function rowToParsedCheckIn(row: CheckInRow, clientName: string): ParsedCheckIn {
+  return {
+    source: row.source,
+    clientName,
+    checkInDate: row.check_in_date,
+    weeksOut: row.weeks_out,
+    bodyweight: row.bodyweight,
+    weightUnit: row.weight_unit,
+    reportedWeightDelta: row.reported_weight_delta,
+    adherencePct: row.adherence_pct,
+    sleepHours: row.sleep_hours,
+    stressLevel: row.stress_level,
+    cardioMinutes: row.cardio_minutes,
+    steps: row.steps,
+    pumpsRating: row.pumps_rating,
+    strengthStatus: row.strength_status,
+    tags: row.tags ?? {},
+    warnings: [],
+    rawText: row.raw_text,
+  };
+}
+
+function riskBadgeStyle(level: RiskLevel | null): string {
+  if (level === 'high') return 'bg-red-100 text-red-800 border-red-200';
+  if (level === 'moderate') return 'bg-amber-100 text-amber-800 border-amber-200';
+  if (level === 'low') return 'bg-emerald-100 text-emerald-800 border-emerald-200';
+  return 'bg-slate-100 text-slate-600 border-slate-200';
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(
     supabase ? undefined : null
@@ -29,6 +72,9 @@ export default function App() {
   const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [newClientName, setNewClientName] = useState('');
   const [addingClient, setAddingClient] = useState(false);
+
+  const [history, setHistory] = useState<CheckInRow[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -78,6 +124,29 @@ export default function App() {
 
     loadCoachAndClients();
   }, [session]);
+
+  const loadClientHistory = useCallback(async (clientId: string) => {
+    if (!supabase || !clientId) {
+      setHistory([]);
+      return;
+    }
+
+    setLoadingHistory(true);
+    const { data, error } = await supabase
+      .from('check_ins')
+      .select('*')
+      .eq('client_id', clientId)
+      .order('check_in_date', { ascending: false });
+
+    setLoadingHistory(false);
+    if (!error && data) {
+      setHistory(data);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadClientHistory(selectedClientId);
+  }, [selectedClientId, loadClientHistory]);
 
   async function handleAddClient(e: FormEvent) {
     e.preventDefault();
@@ -156,6 +225,16 @@ export default function App() {
       type: 'ok',
       text: `Saved check-in for ${clientName} (${parsed.checkInDate ?? todayISO}).`,
     });
+
+    await loadClientHistory(selectedClientId);
+  }
+
+  async function handleDeleteCheckIn(id: string) {
+    if (!supabase) return;
+    const { error } = await supabase.from('check_ins').delete().eq('id', id);
+    if (!error) {
+      setHistory((prev) => prev.filter((row) => row.id !== id));
+    }
   }
 
   if (isSupabaseConfigured && session === undefined) {
@@ -171,6 +250,13 @@ export default function App() {
   }
 
   const { rawText: _rawText, ...parsed } = parseCheckInText({ text });
+  const selectedClientName = clients.find((c) => c.id === selectedClientId)?.name ?? 'Client';
+  const latestDate =
+    history[0]?.check_in_date ?? new Date().toISOString().slice(0, 10);
+  const analytics = analyzeClient(
+    history.map((row) => rowToParsedCheckIn(row, selectedClientName)),
+    latestDate
+  );
 
   return (
     <main className="mx-auto max-w-5xl p-6 text-slate-900">
@@ -268,10 +354,11 @@ export default function App() {
         </div>
       )}
 
+      {/* Parser Input & Live Preview */}
       <div className="mt-6 grid gap-4 md:grid-cols-2">
         <textarea
           aria-label="Check-in text"
-          className="min-h-96 rounded-lg border border-slate-300 p-3 font-mono text-sm"
+          className="min-h-80 rounded-lg border border-slate-300 p-3 font-mono text-sm"
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
@@ -279,6 +366,166 @@ export default function App() {
           {JSON.stringify(parsed, null, 2)}
         </pre>
       </div>
+
+      {/* Client Analytics & Saved Check-In History */}
+      {isSupabaseConfigured && session && selectedClientId && (
+        <section className="mt-8 border-t border-slate-200 pt-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-bold text-slate-900">
+              {selectedClientName} — Pulse Overview ({analytics.checkInCount}{' '}
+              {analytics.checkInCount === 1 ? 'check-in' : 'check-ins'})
+            </h2>
+            <div className="flex gap-2">
+              {analytics.plateau && (
+                <span className="flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800">
+                  <AlertTriangle size={12} /> Weight Plateau
+                </span>
+              )}
+              {analytics.rapidLoss && (
+                <span className="flex items-center gap-1 rounded-full border border-red-300 bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">
+                  <AlertTriangle size={12} /> Rapid Loss
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-4 sm:grid-cols-3">
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Latest Weight
+              </p>
+              <p className="mt-1 text-2xl font-bold text-slate-900">
+                {analytics.weight.latest !== null
+                  ? `${analytics.weight.latest} ${analytics.weight.unit}`
+                  : '—'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                {analytics.weight.velocityPerWeek !== null
+                  ? `${analytics.weight.velocityPerWeek > 0 ? '+' : ''}${analytics.weight.velocityPerWeek} ${analytics.weight.unit}/wk (${analytics.weight.velocityPctPerWeek}%)`
+                  : 'Log 2+ weeks for weekly rate'}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Fatigue Risk
+                </p>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-xs font-medium capitalize ${riskBadgeStyle(
+                    analytics.fatigue.level
+                  )}`}
+                >
+                  {analytics.fatigue.level ?? 'no data'}
+                </span>
+              </div>
+              <p className="mt-1 text-2xl font-bold text-slate-900">
+                {analytics.fatigue.score !== null ? `${analytics.fatigue.score}/100` : '—'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                {analytics.fatigue.signals.length > 0
+                  ? analytics.fatigue.signals.map((s) => s.label).join(' · ')
+                  : 'Recovery markers look solid'}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Stall / Churn Risk
+                </p>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-xs font-medium capitalize ${riskBadgeStyle(
+                    analytics.churn.level
+                  )}`}
+                >
+                  {analytics.churn.level ?? 'no data'}
+                </span>
+              </div>
+              <p className="mt-1 text-2xl font-bold text-slate-900">
+                {analytics.churn.score !== null ? `${analytics.churn.score}/100` : '—'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                {analytics.churn.signals.length > 0
+                  ? analytics.churn.signals.map((s) => s.label).join(' · ')
+                  : 'Consistent check-in cadence'}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-6 overflow-x-auto rounded-lg border border-slate-200">
+            <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+              <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
+                <tr>
+                  <th className="px-3 py-2.5">Date</th>
+                  <th className="px-3 py-2.5">Wks Out</th>
+                  <th className="px-3 py-2.5">Weight</th>
+                  <th className="px-3 py-2.5">Sleep</th>
+                  <th className="px-3 py-2.5">Stress</th>
+                  <th className="px-3 py-2.5">Steps</th>
+                  <th className="px-3 py-2.5">Cardio</th>
+                  <th className="px-3 py-2.5">Pumps</th>
+                  <th className="px-3 py-2.5">Strength</th>
+                  <th className="px-3 py-2.5"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 bg-white">
+                {loadingHistory && (
+                  <tr>
+                    <td colSpan={10} className="px-3 py-4 text-center text-slate-500">
+                      Loading check-ins...
+                    </td>
+                  </tr>
+                )}
+                {!loadingHistory && history.length === 0 && (
+                  <tr>
+                    <td colSpan={10} className="px-3 py-4 text-center text-slate-500">
+                      No saved check-ins for {selectedClientName} yet.
+                    </td>
+                  </tr>
+                )}
+                {history.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50">
+                    <td className="whitespace-nowrap px-3 py-2 font-medium">
+                      {row.check_in_date}
+                    </td>
+                    <td className="px-3 py-2">{row.weeks_out ?? '—'}</td>
+                    <td className="whitespace-nowrap px-3 py-2">
+                      {row.bodyweight !== null ? `${row.bodyweight} ${row.weight_unit}` : '—'}
+                    </td>
+                    <td className="px-3 py-2">
+                      {row.sleep_hours !== null ? `${row.sleep_hours}h` : '—'}
+                    </td>
+                    <td className="px-3 py-2">
+                      {row.stress_level !== null ? `${row.stress_level}/10` : '—'}
+                    </td>
+                    <td className="px-3 py-2">
+                      {row.steps !== null ? row.steps.toLocaleString() : '—'}
+                    </td>
+                    <td className="px-3 py-2">
+                      {row.cardio_minutes !== null ? `${row.cardio_minutes}m` : '—'}
+                    </td>
+                    <td className="px-3 py-2">
+                      {row.pumps_rating !== null ? `${row.pumps_rating}/10` : '—'}
+                    </td>
+                    <td className="px-3 py-2 capitalize">{row.strength_status}</td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        title="Delete check-in"
+                        onClick={() => handleDeleteCheckIn(row.id)}
+                        className="text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </main>
   );
 }
