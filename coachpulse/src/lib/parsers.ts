@@ -141,42 +141,41 @@ function toISO(year: number, month: number, day: number): ISODate | null {
   return date.toISOString().slice(0, 10);
 }
 
-/** ISO, US M/D[/Y] or "May 20[, 2026]". A missing year means the latest such date that is not in the future. */
+/** ISO, US M/D/Y, or "May 20[, 2026]". Bare "4/10" ratings are not treated as dates. */
 export function parseDate(value: string, reference = new Date()): ISODate | null {
   const iso = value.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (iso) return toISO(Number(iso[1]), Number(iso[2]), Number(iso[3]));
 
-  let month: number;
-  let day: number;
-  let year: string | undefined;
-  const numeric = value.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?\b/);
   const named = value.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s*(\d{4}))?/i);
   if (named) {
-    month = MONTHS.indexOf(named[1]!.toLowerCase()) + 1;
-    day = Number(named[2]);
-    year = named[3];
-  } else if (numeric) {
-    month = Number(numeric[1]);
-    day = Number(numeric[2]);
-    year = numeric[3];
-  } else return null;
+    const month = MONTHS.indexOf(named[1]!.toLowerCase()) + 1;
+    const day = Number(named[2]);
+    const year = named[3];
+    if (year) return toISO(year.length === 2 ? 2000 + Number(year) : Number(year), month, day);
+    const current = reference.getFullYear();
+    const grace = reference.getTime() + 7 * 86_400_000;
+    const useLastYear = Date.UTC(current, month - 1, day) > grace;
+    return toISO(useLastYear ? current - 1 : current, month, day);
+  }
 
-  if (year) return toISO(year.length === 2 ? 2000 + Number(year) : Number(year), month, day);
-  const current = reference.getFullYear();
-  const grace = reference.getTime() + 7 * 86_400_000;
-  const useLastYear = Date.UTC(current, month - 1, day) > grace;
-  return toISO(useLastYear ? current - 1 : current, month, day);
+  // Require an explicit 2- or 4-digit year for numeric slash dates so "4/10" scales never become dates.
+  const numericWithYear = value.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b/);
+  if (numericWithYear) {
+    const month = Number(numericWithYear[1]);
+    const day = Number(numericWithYear[2]);
+    const yearRaw = numericWithYear[3]!;
+    const year = yearRaw.length === 2 ? 2000 + Number(yearRaw) : Number(yearRaw);
+    return toISO(year, month, day);
+  }
+
+  return null;
 }
 
 // ---------- freeform prose fallback ----------
 
-function extractFromProse(result: ParsedCheckIn, prose: string, reference: Date): void {
+function extractFromProse(result: ParsedCheckIn, prose: string): void {
   const cleaned = prose.replace(/\s+/g, ' ').trim();
   if (!cleaned) return;
-
-  if (!result.checkInDate) {
-    result.checkInDate = parseDate(cleaned, reference);
-  }
 
   if (result.weeksOut === null) {
     const wks = cleaned.match(/\b(\d+(?:\.\d+)?)\s*(?:weeks?|wks?)\s*out\b/i);
@@ -185,7 +184,7 @@ function extractFromProse(result: ParsedCheckIn, prose: string, reference: Date)
 
   if (result.bodyweight === null) {
     const bw = cleaned.match(
-      /\b(?:morning|fasted|current|body|scale)?\s*(?:weight|bw|weigh(?:ed|ing)?\s*(?:in)?)\s*(?:is|was|at|around|about|~|:)?\s*(\d{2,3}(?:\.\d+)?)\s*(lbs?|kgs?)?\b/i
+      /\b(?:morning|fasted|current|body|scale)?\s*(?:weight|bw|weigh(?:ed|ing)?\s*(?:in)?)\b[^0-9]{0,20}(\d{2,3}(?:\.\d+)?)\s*(lbs?|kgs?)?\b/i
     );
     if (bw) {
       if (bw[2] && /kg/i.test(bw[2])) result.weightUnit = 'kg';
@@ -225,7 +224,7 @@ function extractFromProse(result: ParsedCheckIn, prose: string, reference: Date)
   }
 
   if (result.adherencePct === null) {
-    const adh = cleaned.match(/\b(?:adherence|compliance|diet|nutrition)\s*(?:is|was|at|around|about|~)?\s*(\d{1,3})\s*%/i);
+    const adh = cleaned.match(/\b(?:adherence|compliance|diet|nutrition)\b[^0-9%]{0,20}(\d{1,3})\s*%/i);
     if (adh) {
       result.adherencePct = inRange(Number(adh[1]), 0, 100);
     }
@@ -233,7 +232,7 @@ function extractFromProse(result: ParsedCheckIn, prose: string, reference: Date)
 
   if (result.stressLevel === null) {
     const stress = cleaned.match(
-      /\bstress(?:\s+levels?)?\s*(?:is|was|at|around|about|maybe|~)?\s*(\d{1,2})\s*(?:\/\s*10)?\b/i
+      /\bstress(?:\s+levels?)?\b[^0-9]{0,20}(\d{1,2})\s*(?:\/\s*10)?\b/i
     );
     if (stress) {
       result.stressLevel = inRange(Number(stress[1]), 0, 10);
@@ -241,7 +240,7 @@ function extractFromProse(result: ParsedCheckIn, prose: string, reference: Date)
   }
 
   if (result.pumpsRating === null) {
-    const pumps = cleaned.match(/\bpumps?\s*(?:are|were|is|was|at|around|~)?\s*(\d{1,2})\s*(?:\/\s*10)?\b/i);
+    const pumps = cleaned.match(/\bpumps?\b[^0-9]{0,20}(\d{1,2})\s*(?:\/\s*10)?\b/i);
     if (pumps) {
       const rating = inRange(Number(pumps[1]), 0, 10);
       result.pumpsRating = rating;
@@ -361,16 +360,19 @@ export function parseCheckInText({ text, clientName, referenceDate = new Date() 
     }
   }
 
-  const header = preamble.join(' ');
+  const header = preamble.filter((s) => !/[.!?]/.test(s)).join(' ');
   const weeksOut = header.match(/(\d+(?:\.\d+)?)\s*weeks?\s*out/i);
   if (weeksOut) result.weeksOut = Number(weeksOut[1]);
-  result.checkInDate = parseDate(header, referenceDate);
+  // Only infer a date from a short header/date line without ratings like "4/10".
+  if (header && header.length <= 60 && !/\b\d+\s*\/\s*10\b/.test(header)) {
+    result.checkInDate = parseDate(header, referenceDate);
+  }
 
   for (const { label, value } of fields) applyField(result, label, value, referenceDate);
 
   // Extract from unlabelled prose sentences/paragraphs for any fields still missing.
   if (unlabelledSegments.length) {
-    extractFromProse(result, unlabelledSegments.join(' '), referenceDate);
+    extractFromProse(result, unlabelledSegments.join(' '));
   }
 
   result.clientName = clientName?.trim() || result.clientName;
