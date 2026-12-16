@@ -1,6 +1,7 @@
 import type { Session } from '@supabase/supabase-js';
 import {
   CheckCircle2,
+  FileText,
   LogOut,
   Plus,
   Save,
@@ -11,6 +12,7 @@ import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } fro
 import AuthGate from './AuthGate';
 import CoachSettingsPanel from './CoachSettingsPanel';
 import { Workspace } from './Workspace';
+import { safeAccent } from './lib/format';
 import { parseCheckInCsv, parseCheckInText } from './lib/parsers';
 import type { RosterClient } from './lib/roster';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
@@ -63,7 +65,7 @@ export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(
     supabase ? undefined : null
   );
-  const [text, setText] = useState(SAMPLE);
+  const [text, setText] = useState('');
 
   const [clients, setClients] = useState<ClientOption[]>([]);
   const [allCheckIns, setAllCheckIns] = useState<CheckInRow[]>([]);
@@ -201,6 +203,11 @@ export default function App() {
       return;
     }
 
+    if (!text.trim()) {
+      setStatusMsg({ type: 'err', text: 'Paste check-in text before saving.' });
+      return;
+    }
+
     setSaving(true);
     setStatusMsg(null);
 
@@ -241,6 +248,7 @@ export default function App() {
     }
 
     const clientName = clients.find((c) => c.id === selectedClientId)?.name ?? 'client';
+    setText('');
     setStatusMsg({
       type: 'ok',
       text: `Saved check-in for ${clientName} (${targetDate}).`,
@@ -409,6 +417,7 @@ export default function App() {
   const { rawText: _rawText, ...parsed } = parseCheckInText({ text });
   const selectedClientName = clients.find((c) => c.id === selectedClientId)?.name ?? 'Client';
   const selectedRows = allCheckIns.filter((row) => row.client_id === selectedClientId);
+  const accent = safeAccent(branding.accentColor);
 
   const importSlot = (
     <div className="space-y-4">
@@ -423,7 +432,7 @@ export default function App() {
               value={newClientName}
               onChange={(e) => setNewClientName(e.target.value)}
               placeholder="e.g. Jordan Smith"
-              className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+              className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-slate-400 focus:outline-none"
             />
           </div>
           <button
@@ -436,6 +445,14 @@ export default function App() {
         </form>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setText(SAMPLE)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+          >
+            <FileText size={14} /> Fill sample
+          </button>
+
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">
             <Upload size={15} />
             {importingCsv ? 'Importing...' : 'Import CSV'}
@@ -451,8 +468,9 @@ export default function App() {
           <button
             type="button"
             onClick={handleSaveCheckIn}
-            disabled={saving || !selectedClientId}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            disabled={saving || !selectedClientId || !text.trim()}
+            style={{ backgroundColor: accent }}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
           >
             <Save size={15} />
             {saving ? 'Saving...' : `Save to ${selectedClientName}`}
@@ -463,10 +481,50 @@ export default function App() {
       <textarea
         aria-label="Check-in text"
         rows={6}
-        className="w-full rounded-lg border border-slate-200 p-3 font-mono text-sm focus:border-slate-400 focus:outline-none"
+        placeholder={SAMPLE}
+        className="w-full rounded-lg border border-slate-200 p-3 font-mono text-sm placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
         value={text}
         onChange={(e) => setText(e.target.value)}
       />
+
+      {text.trim() && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+          <span className="font-medium text-slate-500">Detected:</span>
+          <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium">
+            {parsed.checkInDate ?? `Today (${new Date().toISOString().slice(0, 10)})`}
+          </span>
+          {parsed.bodyweight !== null && (
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium">
+              {parsed.bodyweight} {parsed.weightUnit}
+            </span>
+          )}
+          {parsed.weeksOut !== null && (
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium">
+              {parsed.weeksOut} wks out
+            </span>
+          )}
+          {parsed.sleepHours !== null && (
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium">
+              Sleep {parsed.sleepHours}h
+            </span>
+          )}
+          {parsed.steps !== null && (
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium">
+              {parsed.steps.toLocaleString()} steps
+            </span>
+          )}
+          {parsed.stressLevel !== null && (
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium">
+              Stress {parsed.stressLevel}/10
+            </span>
+          )}
+          {parsed.warnings.map((w) => (
+            <span key={w} className="rounded-md bg-amber-50 px-2 py-0.5 font-medium text-amber-800">
+              {w}
+            </span>
+          ))}
+        </div>
+      )}
 
       {statusMsg && (
         <p
