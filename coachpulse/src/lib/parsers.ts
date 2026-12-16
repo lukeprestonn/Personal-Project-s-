@@ -168,6 +168,101 @@ export function parseDate(value: string, reference = new Date()): ISODate | null
   return toISO(useLastYear ? current - 1 : current, month, day);
 }
 
+// ---------- freeform prose fallback ----------
+
+function extractFromProse(result: ParsedCheckIn, prose: string, reference: Date): void {
+  const cleaned = prose.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return;
+
+  if (!result.checkInDate) {
+    result.checkInDate = parseDate(cleaned, reference);
+  }
+
+  if (result.weeksOut === null) {
+    const wks = cleaned.match(/\b(\d+(?:\.\d+)?)\s*(?:weeks?|wks?)\s*out\b/i);
+    if (wks) result.weeksOut = Number(wks[1]);
+  }
+
+  if (result.bodyweight === null) {
+    const bw = cleaned.match(
+      /\b(?:morning|fasted|current|body|scale)?\s*(?:weight|bw|weigh(?:ed|ing)?\s*(?:in)?)\s*(?:is|was|at|around|about|~|:)?\s*(\d{2,3}(?:\.\d+)?)\s*(lbs?|kgs?)?\b/i
+    );
+    if (bw) {
+      if (bw[2] && /kg/i.test(bw[2])) result.weightUnit = 'kg';
+      result.bodyweight = inRange(Number(bw[1]), 50, 600);
+    }
+  }
+
+  if (result.reportedWeightDelta === null) {
+    const delta = cleaned.match(
+      /\b(?:down|lost|dropped|up|gained)\s+(?:about|around|roughly|~)?\s*(\d+(?:\.\d+)?)\s*(?:lbs?|kgs?)?(?:\s+(?:from\s+(?:last|past)\s+week|this\s+week))?\b/i
+    );
+    if (delta) {
+      const val = Number(delta[1]);
+      const isDown = /\b(down|lost|dropped)\b/i.test(delta[0]);
+      result.reportedWeightDelta = isDown ? -val : val;
+    }
+  }
+
+  if (result.sleepHours === null) {
+    result.sleepHours = readSleep(cleaned);
+  }
+
+  if (result.steps === null) {
+    const stepsMatch = cleaned.match(/~?\s*(\d[\d.,]*\s*k?)\s*(?:daily\s*)?steps?\b/i);
+    if (stepsMatch) {
+      result.steps = readSteps(stepsMatch[1]!);
+    }
+  }
+
+  if (result.cardioMinutes === null) {
+    const cardioMatch = cleaned.match(
+      /\b(\d+(?:\.\d+)?)\s*(?:min|mins|minutes?)\s*(?:of\s+)?(?:cardio|incline\s+walk|walk|stairmaster|liss|hiit|treadmill|bike)?\b/i
+    );
+    if (cardioMatch) {
+      result.cardioMinutes = Number(cardioMatch[1]);
+    }
+  }
+
+  if (result.adherencePct === null) {
+    const adh = cleaned.match(/\b(?:adherence|compliance|diet|nutrition)\s*(?:is|was|at|around|about|~)?\s*(\d{1,3})\s*%/i);
+    if (adh) {
+      result.adherencePct = inRange(Number(adh[1]), 0, 100);
+    }
+  }
+
+  if (result.stressLevel === null) {
+    const stress = cleaned.match(
+      /\bstress(?:\s+levels?)?\s*(?:is|was|at|around|about|maybe|~)?\s*(\d{1,2})\s*(?:\/\s*10)?\b/i
+    );
+    if (stress) {
+      result.stressLevel = inRange(Number(stress[1]), 0, 10);
+    }
+  }
+
+  if (result.pumpsRating === null) {
+    const pumps = cleaned.match(/\bpumps?\s*(?:are|were|is|was|at|around|~)?\s*(\d{1,2})\s*(?:\/\s*10)?\b/i);
+    if (pumps) {
+      const rating = inRange(Number(pumps[1]), 0, 10);
+      result.pumpsRating = rating;
+      result.tags.pumps = { raw: pumps[0], rating };
+    }
+  }
+
+  if (result.strengthStatus === 'unknown') {
+    const strengthSentence = cleaned
+      .split(/[.!?]+/)
+      .find((s) => /\b(strength|lifts?|pressing|squat|bench|row|pull|deadlift)\b/i.test(s));
+    if (strengthSentence) {
+      const status = readStrength(strengthSentence);
+      if (status !== 'unknown') {
+        result.strengthStatus = status;
+        result.tags.strength = { raw: strengthSentence.trim(), rating: null };
+      }
+    }
+  }
+}
+
 // ---------- assembly ----------
 
 function emptyCheckIn(source: ParsedCheckIn['source'], rawText: string): ParsedCheckIn {
@@ -246,6 +341,7 @@ export function parseCheckInText({ text, clientName, referenceDate = new Date() 
   const result = emptyCheckIn('text', text);
   const fields: { label: string; value: string }[] = [];
   const preamble: string[] = [];
+  const unlabelledSegments: string[] = [];
 
   for (const segment of toSegments(text)) {
     const match = segment.match(/^([^:?]{2,90}?)\s*(\?\s*:?|:)\s*(.*)$/);
@@ -258,8 +354,10 @@ export function parseCheckInText({ text, clientName, referenceDate = new Date() 
     } else if (fields.length) {
       const last = fields[fields.length - 1]!;
       last.value = `${last.value} ${segment}`.trim();
+      unlabelledSegments.push(segment);
     } else {
       preamble.push(segment);
+      unlabelledSegments.push(segment);
     }
   }
 
@@ -269,9 +367,17 @@ export function parseCheckInText({ text, clientName, referenceDate = new Date() 
   result.checkInDate = parseDate(header, referenceDate);
 
   for (const { label, value } of fields) applyField(result, label, value, referenceDate);
+
+  // Extract from unlabelled prose sentences/paragraphs for any fields still missing.
+  if (unlabelledSegments.length) {
+    extractFromProse(result, unlabelledSegments.join(' '), referenceDate);
+  }
+
   result.clientName = clientName?.trim() || result.clientName;
 
-  if (!fields.length) result.warnings.push('No template labels found. Enter the values manually.');
+  if (!fields.length && !unlabelledSegments.length) {
+    result.warnings.push('No check-in details found. Enter the values manually.');
+  }
   if (!result.checkInDate) result.warnings.push('No check-in date found.');
   if (result.bodyweight === null) result.warnings.push('No bodyweight found.');
   return result;
