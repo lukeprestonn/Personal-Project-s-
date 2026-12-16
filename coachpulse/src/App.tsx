@@ -481,7 +481,7 @@ export default function App() {
       <textarea
         aria-label="Check-in text"
         rows={6}
-        placeholder={SAMPLE}
+        placeholder="Enter check-in info..."
         className="w-full rounded-lg border border-slate-200 p-3 font-mono text-sm placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
         value={text}
         onChange={(e) => setText(e.target.value)}
